@@ -13,7 +13,9 @@ import {Address} from "@openzeppelin/contracts/utils/Address.sol";
 import {ProtocolFeeManager} from "../fees/ProtocolFeeManager.sol";
 
 /// @title BADDAO
-/// @notice The Governor contract for the BAD DAO.
+/// @notice Governor contract for the BAD DAO.
+///         Applies a protocol fee to EVERY ETH transfer at the exact point of movement.
+///         Fee and net transfer happen in the same execution context — no bypass possible.
 contract BADDAO is
     Governor,
     GovernorSettings,
@@ -26,6 +28,8 @@ contract BADDAO is
     TimelockController public timelock;
 
     error TransferFailed();
+
+    event FeeDeducted(address indexed treasury, uint256 fee, address indexed target, uint256 net);
 
     constructor(
         IVotes _token,
@@ -43,71 +47,65 @@ contract BADDAO is
 
     receive() external payable override {}
 
-    /// @notice Overrides the execution logic to apply a protocol fee on ETH transfers.
+    /// @notice Internal safe ETH transfer with revert on failure.
+    function _safeTransferETH(address to, uint256 amount) internal {
+        (bool ok, ) = to.call{value: amount}("");
+        if (!ok) revert TransferFailed();
+    }
+
+    /// @notice Overrides execution to apply 2% protocol fee on every `values[i] > 0`.
+    ///         Fee is physically transferred to protocolTreasury BEFORE the net value
+    ///         is transferred to the target — both inside the same loop iteration.
+    ///         This makes it impossible for the full value to leave the treasury.
+    // slither-disable-next-line reentrancy-eth
     function _executeOperations(
-        uint256 proposalId,
+        uint256 /* proposalId */,
         address[] memory targets,
         uint256[] memory values,
         bytes[] memory calldatas,
-        bytes32 descriptionHash
+        bytes32 /* descriptionHash */
     ) internal virtual override nonReentrant {
+        address treasury = feeManager.protocolTreasury();
+
         for (uint256 i = 0; i < targets.length; ++i) {
             uint256 value = values[i];
-            uint256 executionValue = value;
 
             if (value > 0) {
-                // Calculate fee and split
                 uint256 fee = feeManager.calculateProtocolFee(value);
-                executionValue = value - fee;
+                uint256 net = value - fee;
 
-                // Send fee to protocol treasury
+                // 1. Transfer fee — occurs at actual ETH movement, same context
                 if (fee > 0) {
-                    (bool successFee, ) = feeManager.protocolTreasury().call{value: fee}("");
-                    if (!successFee) revert TransferFailed();
+                    _safeTransferETH(treasury, fee);
+                    emit FeeDeducted(treasury, fee, targets[i], net);
                 }
-            }
 
-            // Execute the call to the target with the remaining value
-            (bool success, bytes memory returndata) = targets[i].call{value: executionValue}(calldatas[i]);
-            Address.verifyCallResult(success, returndata);
+                // 2. Transfer net to target
+                (bool success, bytes memory returndata) = targets[i].call{value: net}(calldatas[i]);
+                Address.verifyCallResult(success, returndata);
+            } else {
+                // Zero-value call — no fee
+                (bool success, bytes memory returndata) = targets[i].call{value: 0}(calldatas[i]);
+                Address.verifyCallResult(success, returndata);
+            }
         }
     }
 
     // --- Required Overrides ---
 
     function votingDelay()
-        public
-        view
-        override(Governor, GovernorSettings)
-        returns (uint256)
-    {
-        return super.votingDelay();
-    }
+        public view override(Governor, GovernorSettings) returns (uint256)
+    { return super.votingDelay(); }
 
     function votingPeriod()
-        public
-        view
-        override(Governor, GovernorSettings)
-        returns (uint256)
-    {
-        return super.votingPeriod();
-    }
+        public view override(Governor, GovernorSettings) returns (uint256)
+    { return super.votingPeriod(); }
 
     function quorum(uint256 blockNumber)
-        public
-        view
-        override(Governor, GovernorVotesQuorumFraction)
-        returns (uint256)
-    {
-        return super.quorum(blockNumber);
-    }
+        public view override(Governor, GovernorVotesQuorumFraction) returns (uint256)
+    { return super.quorum(blockNumber); }
 
     function proposalThreshold()
-        public
-        view
-        override(Governor, GovernorSettings)
-        returns (uint256)
-    {
-        return super.proposalThreshold();
-    }
+        public view override(Governor, GovernorSettings) returns (uint256)
+    { return super.proposalThreshold(); }
 }

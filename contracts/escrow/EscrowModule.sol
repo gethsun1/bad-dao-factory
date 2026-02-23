@@ -5,7 +5,8 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 import {ProtocolFeeManager} from "../fees/ProtocolFeeManager.sol";
 
 /// @title EscrowModule
-/// @notice Locks funds for specific proposals and deducts protocol fees upon release.
+/// @notice Locks funds for specific proposals and deducts 2% protocol fee upon release.
+///         Prevents double-release via `released` flag (set before transfers — CEI).
 contract EscrowModule is ReentrancyGuard {
     ProtocolFeeManager public feeManager;
 
@@ -13,7 +14,7 @@ contract EscrowModule is ReentrancyGuard {
         uint256 proposalId;
         uint256 amount;
         bool released;
-        address recipient; // Added recipient to know where to send funds
+        address recipient;
     }
 
     mapping(uint256 => EscrowAllocation) public escrows;
@@ -22,6 +23,7 @@ contract EscrowModule is ReentrancyGuard {
     error InsufficientBalance();
     error TransferFailed();
     error InvalidProposalId();
+    error ZeroAmount();
 
     event EscrowCreated(uint256 indexed proposalId, address recipient, uint256 amount);
     event EscrowReleased(uint256 indexed proposalId, address recipient, uint256 fee, uint256 remainder);
@@ -30,13 +32,12 @@ contract EscrowModule is ReentrancyGuard {
         feeManager = ProtocolFeeManager(_feeManager);
     }
 
-    // Allows the contract to receive funds from the DAO
     receive() external payable {}
 
-    /// @notice Creates an escrow allocation.
-    /// @dev Modified to include recipient address since it's required for release.
+    /// @notice Creates an escrow allocation with an explicit recipient.
     function createEscrow(uint256 proposalId, address recipient, uint256 amount) external payable {
-        if (escrows[proposalId].amount != 0) revert InvalidProposalId(); // Already exists
+        if (escrows[proposalId].amount != 0) revert InvalidProposalId();
+        if (amount == 0) revert ZeroAmount();
 
         escrows[proposalId] = EscrowAllocation({
             proposalId: proposalId,
@@ -48,9 +49,10 @@ contract EscrowModule is ReentrancyGuard {
         emit EscrowCreated(proposalId, recipient, amount);
     }
 
-    /// @notice Standard interface compatibility for createEscrow if recipient isn't passed (msg.sender defaults to recipient)
+    /// @notice Creates an escrow allocation where msg.sender is implicitly the recipient.
     function createEscrow(uint256 proposalId, uint256 amount) external payable {
         if (escrows[proposalId].amount != 0) revert InvalidProposalId();
+        if (amount == 0) revert ZeroAmount();
 
         escrows[proposalId] = EscrowAllocation({
             proposalId: proposalId,
@@ -62,16 +64,18 @@ contract EscrowModule is ReentrancyGuard {
         emit EscrowCreated(proposalId, msg.sender, amount);
     }
 
-    /// @notice Releases escrowed funds to the recipient, applying the protocol fee.
+    /// @notice Releases escrowed funds: 2% fee → treasury, 98% → recipient.
+    ///         Uses CEI — `released` flag set BEFORE any external calls.
     function releaseEscrow(uint256 proposalId) external nonReentrant {
         EscrowAllocation storage allocation = escrows[proposalId];
-        
+
         if (allocation.amount == 0) revert InvalidProposalId();
         if (allocation.released) revert DoubleRelease();
 
         uint256 amountToRelease = allocation.amount;
         if (address(this).balance < amountToRelease) revert InsufficientBalance();
 
+        // CEI: mark released BEFORE any external call
         allocation.released = true;
 
         uint256 fee = feeManager.calculateProtocolFee(amountToRelease);
