@@ -1,0 +1,143 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model DAO {
+  id              String   @id @default(cuid())
+  daoAddress      String   @unique
+  nftAddress      String   @unique
+  timelockAddress String   @unique
+  creator         String
+  createdAt       DateTime @default(now())
+  txHash          String   @unique
+
+  proposals       Proposal[]
+  mints           NFTMint[]
+  escrows         Escrow[]
+  revenue         ProtocolRevenue[]
+  fiatOrders      FiatOrder[]
+
+  @@map("daos")
+}
+
+model Proposal {
+  id          String    @id @default(cuid())
+  daoId       String
+  proposalId  String    // on-chain uint256 as string
+  status      ProposalStatus @default(PENDING)
+  description String
+  targets     Json
+  values      Json
+  calldatas   Json
+  txHash      String    @unique
+  createdAt   DateTime  @default(now())
+  executedAt  DateTime?
+
+  dao         DAO       @relation(fields: [daoId], references: [id])
+
+  @@unique([daoId, proposalId])
+  @@map("proposals")
+}
+
+model NFTMint {
+  id          String   @id @default(cuid())
+  daoId       String
+  minter      String
+  tokenId     String
+  amountPaid  String   // in wei as string
+  protocolFee String   // in wei as string
+  txHash      String   @unique
+  timestamp   DateTime @default(now())
+
+  dao         DAO      @relation(fields: [daoId], references: [id])
+
+  @@map("nft_mints")
+}
+
+model Escrow {
+  id         String   @id @default(cuid())
+  daoId      String
+  proposalId String
+  recipient  String
+  amount     String   // in wei as string
+  released   Boolean  @default(false)
+  txHash     String   @unique
+  createdAt  DateTime @default(now())
+  releasedAt DateTime?
+
+  dao        DAO      @relation(fields: [daoId], references: [id])
+
+  @@map("escrows")
+}
+
+model ProtocolRevenue {
+  id         String        @id @default(cuid())
+  source     RevenueSource
+  daoAddress String
+  daoId      String?
+  amount     String        // in wei as string
+  txHash     String        @unique
+  timestamp  DateTime      @default(now())
+
+  dao        DAO?          @relation(fields: [daoId], references: [id])
+
+  @@map("protocol_revenue")
+}
+
+model FiatOrder {
+  id                 String          @id @default(cuid())
+  daoId              String
+  userEmail          String?
+  status             FiatOrderStatus @default(PENDING)
+  amountFiat         String
+  amountCrypto       String          // in wei as string
+  currency           String          @default("USD")
+  paymentProviderRef String          @unique
+  txHash             String?
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+
+  dao                DAO             @relation(fields: [daoId], references: [id])
+
+  @@map("fiat_orders")
+}
+
+// Index for resync capability
+model IndexerState {
+  id               String @id @default(cuid())
+  lastIndexedBlock BigInt @default(0)
+  chain            String @unique
+
+  @@map("indexer_state")
+}
+
+enum ProposalStatus {
+  PENDING
+  ACTIVE
+  SUCCEEDED
+  DEFEATED
+  QUEUED
+  EXECUTED
+  CANCELLED
+}
+
+enum RevenueSource {
+  NFT_MINT
+  ESCROW_RELEASE
+  DAO_PAYOUT
+}
+
+enum FiatOrderStatus {
+  PENDING
+  CONFIRMED
+  QUEUED
+  MINTED
+  FAILED
+}
